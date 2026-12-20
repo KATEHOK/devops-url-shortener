@@ -4,7 +4,9 @@
 
 ## CI/CD
 
-Workflow - `.github/workflows/ci-cd.yml`, одна джоба `build` на `ubuntu-latest`. Запускается на push в любую ветку, на pull request в `main` и вручную (Run workflow во вкладке Actions).
+Workflow - `.github/workflows/ci-cd.yml`, три джобы на `ubuntu-latest`: `build`, `image` и `smoke`. Запускается на push в любую ветку, на push тега `v*.*.*`, на pull request в `main` и вручную (Run workflow во вкладке Actions).
+
+Джоба `build`:
 
 | Шаг | Что делает |
 |---|---|
@@ -20,7 +22,15 @@ Workflow - `.github/workflows/ci-cd.yml`, одна джоба `build` на `ubun
 
 Артефакты - внизу страницы запуска, в блоке Artifacts: `url-shortener-jar` (хранится 14 дней) и `test-reports`. Jar после распаковки запускается `java -jar url-shortener.jar`.
 
-`GITHUB_TOKEN` в джобе только на чтение (`permissions: contents: read`), секреты не нужны.
+Джоба `image` запускается после `build`, собирает Docker-образ из `Dockerfile` и публикует его в GitHub Container Registry (GHCR). Теги считает `docker/metadata-action`, а сборку, теги и push делает один шаг `docker/build-push-action`:
+
+- push в `main` и ручной запуск из `main` - `sha-<7 символов коммита>` и `latest`;
+- push тега `v1.2.3` - `1.2.3`, `1.2` и `sha-<коммит>`;
+- другие ветки и pull request - образ только собирается, в GHCR не попадает.
+
+Джоба `smoke` после публикации скачивает образ по digest из этого же запуска, запускает контейнер с лимитом памяти 256 МБ и проверяет `/health` и создание ссылки.
+
+`GITHUB_TOKEN` в `build` только на чтение (`permissions: contents: read`), у `image` дополнительно `packages: write` для push в GHCR. Своих секретов нет.
 
 ## Сборка и запуск
 
@@ -33,6 +43,19 @@ curl localhost:8080/health
 ```
 
 Логи идут в stdout, ссылки хранятся в `data/` и переживают перезапуск.
+
+## Docker
+
+Образ собирается в два этапа: на `eclipse-temurin:25-jdk-alpine` Maven Wrapper собирает jar, в финальный образ на `eclipse-temurin:25-jre-alpine` попадает только jar. Приложение работает от пользователя `app` (uid 10001), данные пишет в `/app/data`.
+
+```bash
+docker pull ghcr.io/katehok/devops-url-shortener:latest
+docker run -d --name shortener -p 8080:8080 ghcr.io/katehok/devops-url-shortener:latest
+curl localhost:8080/health
+curl -i -X POST localhost:8080/api/v1/links -d '{"url":"https://example.com"}'
+```
+
+Вместо `latest` можно взять версию (`1.0.0`) или тег коммита (`sha-...`) со страницы пакета. Чтобы ссылки переживали пересоздание контейнера, нужен том: `-v shortener-data:/app/data`. Локальная сборка - `docker build -t url-shortener .`.
 
 ## Настройки
 
